@@ -880,6 +880,90 @@ def _soap_similarity_matrix(
     return cosine_similarity(soap_vectors)
 
 
+def _get_soap_site_groups(
+    slab: Atoms,
+    site_df: pd.DataFrame,
+    cutoff: float = 5.0,
+    soap_params: dict = None,
+    similarity_threshold: float = 0.99,
+    method: str = "hcluster",
+    require_same_topology_size: bool = True,
+) -> list:
+    """Return groups of equivalent site indices determined by SOAP
+    descriptor similarity and clustering.
+
+    Each element of the returned list is a numpy array of positional indices
+    (iloc-style) into *site_df* that belong to the same equivalence class.
+
+    Args:
+        slab: The surface slab.
+        site_df: DataFrame produced by ``Surface``.
+        cutoff: SOAP radial cutoff (used only when *soap_params* is ``None``).
+        soap_params: Full dict of SOAP hyper-parameters.
+        similarity_threshold: Cosine-similarity above which two sites are
+            considered equivalent.
+        method: ``"hcluster"`` or ``"greedy"``.
+        require_same_topology_size: If ``True`` (default), sites with
+            different topology sizes (number of coordinating atoms) are
+            never grouped together regardless of SOAP similarity.
+
+    Returns:
+        list[np.ndarray]: List of arrays, each containing positional indices
+        of equivalent sites.
+    """
+    if soap_params is None:
+        soap_params = {
+            "r_cut": cutoff,
+            "n_max": 8,
+            "l_max": 6,
+            "sigma": 0.1,
+        }
+
+    soap_vectors = _compute_soap_site_vectors(slab, site_df, soap_params=soap_params)
+    similarity_matrix = _soap_similarity_matrix(soap_vectors)
+
+    # Zero out similarity between sites with different topology sizes
+    if require_same_topology_size and "topology" in site_df.columns:
+        topo_sizes = np.array([len(t) for t in site_df["topology"].values])
+        for i in range(len(topo_sizes)):
+            for j in range(i + 1, len(topo_sizes)):
+                if topo_sizes[i] != topo_sizes[j]:
+                    similarity_matrix[i, j] = 0.0
+                    similarity_matrix[j, i] = 0.0
+
+    if method == "hcluster":
+        from scipy.cluster.hierarchy import fcluster, linkage
+        from scipy.spatial.distance import squareform
+
+        dist_matrix = np.clip(1.0 - similarity_matrix, 0.0, 2.0)
+        np.fill_diagonal(dist_matrix, 0.0)
+        condensed = squareform(dist_matrix, checks=False)
+        Z = linkage(condensed, method="average")
+        labels = fcluster(Z, t=1.0 - similarity_threshold, criterion="distance")
+
+        groups = []
+        for lab in sorted(set(labels)):
+            members = np.where(labels == lab)[0]
+            groups.append(members)
+
+    elif method == "greedy":
+        n_sites = len(site_df)
+        seen = np.zeros(n_sites, dtype=bool)
+        groups = []
+        for i in range(n_sites):
+            if seen[i]:
+                continue
+            similar_sites = np.where(similarity_matrix[i] >= similarity_threshold)[0]
+            groups.append(similar_sites)
+            for j in similar_sites:
+                seen[j] = True
+
+    else:
+        raise ValueError(f"Unknown method '{method}'. Use 'hcluster' or 'greedy'.")
+
+    return groups
+
+
 def _filter_unique_sites_by_soap(
     slab: Atoms,
     site_df: pd.DataFrame,

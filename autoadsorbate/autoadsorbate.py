@@ -22,6 +22,7 @@ from .utils import (
     _compute_soap_site_vectors,
     _soap_similarity_matrix,
     _filter_unique_sites_by_soap,
+    _get_soap_site_groups,
 )
 
 from .Particle import get_shrinkwrap_particle_ads_sites
@@ -476,6 +477,37 @@ class Surface:
                 break
         return original
 
+    def get_nonequivalent_sites_ase_indices_group(self, require_same_topology_size: bool = True, **kwargs) -> List[int]:
+        """Return nonequivalent-site indices using ASE's
+        ``SymmetryEquivalenceCheck`` (legacy behaviour).
+        
+        Args:
+            require_same_topology_size (bool, optional): If ``True``
+                (default), sites with different topology sizes are never
+                grouped together regardless of symmetry equivalence.
+        """
+        original = []
+        i_s = self.site_df.index.values
+        matches = np.array([False for _ in i_s])
+        topo_sizes = np.array([len(t) for t in self.site_df["topology"].values])
+
+        for i in i_s:
+            if not matches[i]:
+                m = []
+                for j in i_s:
+                    if require_same_topology_size and topo_sizes[i] != topo_sizes[j]:
+                        m.append(False)
+                    else:
+                        m.append(self.compare_sites(i, j, **kwargs))
+                matches += m
+                matches = matches > 0
+                m = np.array(m)
+                true_positions = np.where(m)[0]
+                original.append(true_positions)
+            if all(matches):
+                break
+        return original
+
     def sym_reduce(
         self,
         method: str = "ase",
@@ -588,6 +620,42 @@ class Surface:
             method=method,
         )
         return list(reduced.index)
+
+    def get_nonequivalent_sites_soap_indices_group(
+        self,
+        similarity_threshold: float = 0.99,
+        soap_params: dict = None,
+        method: str = "hcluster",
+        require_same_topology_size: bool = True,
+    ) -> List[np.ndarray]:
+        """Return groups of equivalent site indices determined by SOAP
+        descriptor similarity and clustering.
+
+        This is the SOAP analogue of
+        :meth:`_get_nonequivalent_sites_ase_indices_group`.
+
+        Args:
+            similarity_threshold (float, optional): Cosine similarity above
+                which two sites are deemed equivalent.  Defaults to ``0.99``.
+            soap_params (dict, optional): SOAP hyper-parameters forwarded to
+                ``dscribe.descriptors.SOAP``.
+            method (str, optional): ``"hcluster"`` (default) or ``"greedy"``.
+            require_same_topology_size (bool, optional): If ``True``
+                (default), sites with different topology sizes are never
+                grouped together.
+
+        Returns:
+            List[np.ndarray]: List of arrays, each containing positional
+            indices (iloc-style) of equivalent sites.
+        """
+        return _get_soap_site_groups(
+            slab=self.atoms,
+            site_df=self.site_df,
+            soap_params=soap_params,
+            similarity_threshold=similarity_threshold,
+            method=method,
+            require_same_topology_size=require_same_topology_size,
+        )
 
     def soap_reduce(
         self,
